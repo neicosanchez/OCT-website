@@ -3,26 +3,109 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>My Website</title>
-    
-    <!-- Link to your CSS file (uncomment when you create style.css) -->
-    <!-- <link rel="stylesheet" href="style.css"> -->
+    <meta name="theme-color" content="#f6f7f2">
+    <title>E-Tala | Classwork, made clearer</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="script.js" defer></script>
 </head>
 <body>
+    <main class="page-shell">
+        <aside class="welcome-panel" aria-label="About E-Tala">
+            <a class="brand" href="#" aria-label="E-Tala home">
+                <span class="brand-mark" aria-hidden="true">E</span>
+                <span>E-Tala</span>
+            </a>
 
-    <header>
-        <h1>Welcome to My Website</h1>
-    </header>
+            <div class="welcome-copy">
+                <p class="eyebrow">A clearer view of your school day</p>
+                <h1>Keep learning<br>in sight.</h1>
+                <p class="welcome-description">Classwork, scores, and the people who help you grow — together in one place.</p>
+            </div>
 
-    <main>
-        <p>This is the starting point of my project.</p>
+            <div class="panel-note">
+                <span class="note-icon" aria-hidden="true">✳</span>
+                <p>One step at a time.<br><strong>Your progress, your pace.</strong></p>
+            </div>
+            <span class="panel-decoration decoration-one" aria-hidden="true"></span>
+            <span class="panel-decoration decoration-two" aria-hidden="true"></span>
+        </aside>
+
+        <section class="content-panel" aria-labelledby="step-title">
+            <div class="content-topline">
+                <span class="step-indicator"><span class="step-dot"></span> GETTING STARTED</span>
+                <span class="topline-caption">A little more organized</span>
+            </div>
+
+            <section id="role-step" class="step-content">
+                <div class="heading-group">
+                    <p class="eyebrow">Welcome to E-Tala</p>
+                    <h2 id="step-title">First, what brings<br>you here?</h2>
+                    <p class="section-description">Choose how you’ll use E-Tala. We’ll tailor your experience to you.</p>
+                </div>
+
+                <div class="role-options" role="group" aria-label="Choose your account type">
+                    <button class="role-card" type="button" data-role="student" aria-pressed="false">
+                        <span class="role-icon student-icon" aria-hidden="true">
+                            <svg viewBox="0 0 48 48" fill="none">
+                                <path d="M24 7 4.5 17 24 27l19.5-10L24 7Z" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/>
+                                <path d="M12.5 21.3v10.1c6.5 5.2 16.5 5.2 23 0V21.3M43.5 18v13" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                        </span>
+                        <span class="role-copy">
+                            <strong>I'm a student</strong>
+                            <span>Keep track of classwork and your own progress.</span>
+                        </span>
+                        <span class="role-check" aria-hidden="true">
+                            <svg viewBox="0 0 20 20" fill="none"><path d="m5 10 3.2 3.2L15.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                    </button>
+
+                    <button class="role-card" type="button" data-role="teacher" aria-pressed="false">
+                        <span class="role-icon teacher-icon" aria-hidden="true">
+                            <svg viewBox="0 0 48 48" fill="none">
+                                <path d="M7 39V13.5L24 5l17 8.5V39M4 39h40M17 39V27h14v12M14 17h4m12 0h4M14 23h4m12 0h4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                        </span>
+                        <span class="role-copy">
+                            <strong>I'm a teacher</strong>
+                            <span>Organize classwork and support your students.</span>
+                        </span>
+                        <span class="role-check" aria-hidden="true">
+                            <svg viewBox="0 0 20 20" fill="none"><path d="m5 10 3.2 3.2L15.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </span>
+                    </button>
+                </div>
+
+                <button id="continue-button" class="primary-button" type="button" disabled>
+                    Continue <span aria-hidden="true">→</span>
+                </button>
+                <p class="privacy-note"><span aria-hidden="true">✳</span> Your school information stays private.</p>
+            </section>
+
+            <section id="next-step" class="step-content next-step" hidden aria-live="polite">
+                <div class="heading-group">
+                    <p class="eyebrow">Your E-Tala experience</p>
+                    <h2 id="next-title">Welcome!</h2>
+                    <p id="next-description" class="section-description"></p>
+                </div>
+                <div class="coming-soon-card">
+                    <span class="coming-soon-icon" aria-hidden="true">✳</span>
+                    <div>
+                        <strong>Your next step is coming soon</strong>
+                        <p>Account sign-in and class access will be added in the next build. No account or school data is collected yet.</p>
+                    </div>
+                </div>
+                <button id="back-button" class="secondary-button" type="button">
+                    <span aria-hidden="true">←</span> Change my selection
+                </button>
+            </section>
+
+            <footer class="content-footer">
+                <span>Made for brighter school days</span>
+                <span class="footer-star" aria-hidden="true">✳</span>
+                <span>© 2026 E-Tala</span>
+            </footer>
+        </section>
     </main>
-
-    <footer>
-        <p>&copy; 2026 My Website</p>
-    </footer>
-
-    <!-- Link to your JavaScript file (uncomment when you create script.js) -->
-    <!-- <script src="script.js"></script> -->
 </body>
 </html>
