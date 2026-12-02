@@ -9,19 +9,17 @@
     <script src="script.js" defer></script>
 </head>
 <body>
-    <main class="page-shell">
+    <main id="role-gate" class="page-shell">
         <aside class="welcome-panel" aria-label="About E-Tala">
             <a class="brand" href="#" aria-label="E-Tala home">
                 <span class="brand-mark" aria-hidden="true">E</span>
                 <span>E-Tala</span>
             </a>
-
             <div class="welcome-copy">
                 <p class="eyebrow">A clearer view of your school day</p>
                 <h1>Keep learning<br>in sight.</h1>
                 <p class="welcome-description">Classwork, scores, and the people who help you grow — together in one place.</p>
             </div>
-
             <div class="panel-note">
                 <span class="note-icon" aria-hidden="true">✳</span>
                 <p>One step at a time.<br><strong>Your progress, your pace.</strong></p>
@@ -35,14 +33,12 @@
                 <span class="step-indicator"><span class="step-dot"></span> GETTING STARTED</span>
                 <span class="topline-caption">A little more organized</span>
             </div>
-
             <section id="role-step" class="step-content">
                 <div class="heading-group">
                     <p class="eyebrow">Welcome to E-Tala</p>
                     <h2 id="step-title">First, what brings<br>you here?</h2>
                     <p class="section-description">Choose how you’ll use E-Tala. We’ll tailor your experience to you.</p>
                 </div>
-
                 <div class="role-options" role="group" aria-label="Choose your account type">
                     <button class="role-card" type="button" data-role="student" aria-pressed="false">
                         <span class="role-icon student-icon" aria-hidden="true">
@@ -59,7 +55,6 @@
                             <svg viewBox="0 0 20 20" fill="none"><path d="m5 10 3.2 3.2L15.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
                         </span>
                     </button>
-
                     <button class="role-card" type="button" data-role="teacher" aria-pressed="false">
                         <span class="role-icon teacher-icon" aria-hidden="true">
                             <svg viewBox="0 0 48 48" fill="none">
@@ -75,31 +70,11 @@
                         </span>
                     </button>
                 </div>
-
                 <button id="continue-button" class="primary-button" type="button" disabled>
                     Continue <span aria-hidden="true">→</span>
                 </button>
-                <p class="privacy-note"><span aria-hidden="true">✳</span> Your school information stays private.</p>
+                <p class="privacy-note"><span aria-hidden="true">✳</span> This preview uses fictional demo information only.</p>
             </section>
-
-            <section id="next-step" class="step-content next-step" hidden aria-live="polite">
-                <div class="heading-group">
-                    <p class="eyebrow">Your E-Tala experience</p>
-                    <h2 id="next-title">Welcome!</h2>
-                    <p id="next-description" class="section-description"></p>
-                </div>
-                <div class="coming-soon-card">
-                    <span class="coming-soon-icon" aria-hidden="true">✳</span>
-                    <div>
-                        <strong>Your next step is coming soon</strong>
-                        <p>Account sign-in and class access will be added in the next build. No account or school data is collected yet.</p>
-                    </div>
-                </div>
-                <button id="back-button" class="secondary-button" type="button">
-                    <span aria-hidden="true">←</span> Change my selection
-                </button>
-            </section>
-
             <footer class="content-footer">
                 <span>Made for brighter school days</span>
                 <span class="footer-star" aria-hidden="true">✳</span>
@@ -107,5 +82,26 @@
             </footer>
         </section>
     </main>
+
+    <div id="demo-app" class="demo-app" hidden>
+        <header class="app-header">
+            <a class="brand app-brand" href="#" aria-label="E-Tala dashboard">
+                <span class="brand-mark" aria-hidden="true">E</span>
+                <span>E-Tala</span>
+            </a>
+            <nav id="app-nav" class="app-nav" aria-label="Main navigation"></nav>
+            <div class="account-area">
+                <span id="account-avatar" class="account-avatar" aria-hidden="true"></span>
+                <span id="account-name" class="account-name"></span>
+                <button id="switch-role" class="text-button" type="button">Switch preview</button>
+            </div>
+        </header>
+        <div class="demo-banner" role="note">
+            <span aria-hidden="true">ⓘ</span>
+            <p><strong>Demo preview only.</strong> Names and scores are fictional, changes reset when you refresh, and this prototype does not enforce account or data permissions.</p>
+        </div>
+        <main id="app-content" class="app-content" tabindex="-1"></main>
+        <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    </div>
 </body>
 </html>
