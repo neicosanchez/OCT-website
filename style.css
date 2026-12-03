@@ -1612,3 +1612,181 @@ body.showing-demo {
         bottom: 12px;
     }
 }
+
+.auth-form {
+    margin: 0;
+    background: #fbfcfa;
+}
+
+.auth-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+}
+
+.auth-actions .primary-button {
+    flex: 1 1 150px;
+}
+
+.demo-preview-button {
+    display: block;
+    margin: 15px auto 0;
+}
+
+.join-class-card {
+    max-width: 620px;
+}
+
+.one-time-code {
+    display: grid;
+    justify-items: start;
+    gap: 7px;
+    margin-top: 16px;
+    padding: 14px;
+    border: 1px solid #d6e5d8;
+    border-radius: 9px;
+    background: #f0f7f0;
+    color: #536b59;
+    font-size: 10px;
+    line-height: 1.55;
+}
+
+.one-time-code strong {
+    color: #345b3e;
+}
+
+.one-time-code code {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    padding: 7px 9px;
+    border: 1px solid #dce8dd;
+    border-radius: 6px;
+    background: white;
+    color: #20342f;
+    font-size: 12px;
+    letter-spacing: 1px;
+}
+
+.subject-checkboxes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px 14px;
+    margin: 0;
+    padding: 11px;
+    border: 1px solid #dfe5dd;
+    border-radius: 7px;
+}
+
+.subject-checkboxes legend {
+    padding: 0 5px;
+    color: #59675e;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.subject-checkboxes label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    font-weight: 500;
+}
+
+.subject-checkboxes input {
+    width: auto;
+    min-height: 0;
+}
+
+.scorebook-list {
+    display: grid;
+    gap: 12px;
+}
+
+.scorebook-row-heading,
+.scorebook-values {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.scorebook-row-heading h2 {
+    margin: 0;
+    font-size: 14px;
+}
+
+.scorebook-row-heading .helper-text {
+    margin-top: 5px;
+}
+
+.scorebook-values {
+    justify-content: flex-start;
+    margin-top: 15px;
+    padding-top: 13px;
+    border-top: 1px solid #edf0ea;
+}
+
+.scorebook-values > div {
+    display: grid;
+    justify-items: start;
+    gap: 5px;
+    min-width: 145px;
+    color: #7d8981;
+    font-size: 10px;
+}
+
+.scorebook-values strong {
+    color: var(--ink);
+    font-size: 12px;
+}
+
+.scorebook-row .work-card-actions {
+    flex-wrap: wrap;
+}
+
+.teacher-class-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+}
+
+.notification-list {
+    display: grid;
+    gap: 7px;
+    margin: -7px 0 17px;
+}
+
+.notification-list p {
+    display: flex;
+    gap: 9px;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid #f0e2c9;
+    border-radius: 8px;
+    background: #fcf6eb;
+    color: #765d3b;
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+.notification-list p span {
+    color: #a97936;
+}
+
+@media (max-width: 680px) {
+    .auth-actions {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .auth-actions .primary-button {
+        flex: auto;
+    }
+
+    .scorebook-row-heading,
+    .scorebook-values {
+        flex-direction: column;
+    }
+}
