@@ -54,6 +54,17 @@ create table if not exists public.school_staff (
     primary key (school_id, user_id, role)
 );
 
+create table if not exists public.teacher_access_requests (
+    user_id uuid primary key references public.profiles(user_id) on delete cascade,
+    school_id uuid not null references public.schools(id) on delete cascade,
+    status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+    requested_role public.school_role not null check (requested_role in ('adviser', 'head_teacher')),
+    approved_role public.school_role check (approved_role in ('adviser', 'head_teacher')),
+    requested_at timestamptz not null default now(),
+    reviewed_by uuid references public.profiles(user_id) on delete set null,
+    reviewed_at timestamptz
+);
+
 create table if not exists public.classes (
     id uuid primary key default gen_random_uuid(),
     school_id uuid not null references public.schools(id) on delete restrict,
@@ -106,6 +117,18 @@ create table if not exists public.class_codes (
     created_by uuid not null references public.profiles(user_id) on delete restrict,
     created_at timestamptz not null default now()
 );
+
+alter table public.class_codes
+    drop constraint if exists class_codes_email_restriction_valid;
+alter table public.class_codes
+    add constraint class_codes_email_restriction_valid
+    check (
+        email_restriction is null
+        or (
+            length(email_restriction) between 3 and 254
+            and email_restriction ~* '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
+        )
+    );
 
 create table if not exists public.class_code_subjects (
     code_id uuid not null references public.class_codes(id) on delete cascade,
@@ -256,7 +279,7 @@ as $$
               )
               or private.has_school_role(
                   c.school_id,
-                  array['school_admin', 'head_teacher']::public.school_role[]
+                  array['head_teacher']::public.school_role[]
               )
           )
     );
@@ -273,13 +296,7 @@ as $$
         select 1
         from public.classes c
         where c.id = p_class_id
-          and (
-              c.adviser_id = auth.uid()
-              or private.has_school_role(
-                  c.school_id,
-                  array['school_admin']::public.school_role[]
-              )
-          )
+          and c.adviser_id = auth.uid()
     );
 $$;
 
@@ -292,7 +309,7 @@ set search_path = pg_catalog, public, auth, private
 as $$
     select private.has_school_role(
         p_school_id,
-        array['adviser', 'school_admin']::public.school_role[]
+        array['adviser']::public.school_role[]
     );
 $$;
 
@@ -307,12 +324,15 @@ as $$
         select 1
         from public.classes c
         where c.id = p_class_id
-          and exists (
-              select 1
-              from public.class_teacher_subjects cts
-              where cts.class_id = c.id
-                and cts.subject_id = p_subject_id
-                and cts.teacher_id = auth.uid()
+          and (
+              c.adviser_id = auth.uid()
+              or exists (
+                  select 1
+                  from public.class_teacher_subjects cts
+                  where cts.class_id = c.id
+                    and cts.subject_id = p_subject_id
+                    and cts.teacher_id = auth.uid()
+              )
           )
     );
 $$;
@@ -342,7 +362,7 @@ as $$
               )
               or private.has_school_role(
                   c.school_id,
-                  array['school_admin', 'head_teacher']::public.school_role[]
+                  array['head_teacher']::public.school_role[]
               )
           )
     );
@@ -371,6 +391,24 @@ as $$
                       where cts.class_id = c.id and cts.teacher_id = p_user_id
                   )
               )
+        )
+        or exists (
+            select 1
+            from public.school_staff ss
+            join public.teacher_access_requests tar
+              on tar.school_id = ss.school_id
+             and tar.user_id = p_user_id
+            where ss.user_id = auth.uid()
+              and ss.role = 'school_admin'
+        )
+        or exists (
+            select 1
+            from public.school_staff admin
+            join public.school_staff staff
+              on staff.school_id = admin.school_id
+             and staff.user_id = p_user_id
+            where admin.user_id = auth.uid()
+              and admin.role = 'school_admin'
         );
 $$;
 
@@ -397,7 +435,7 @@ as $$
               or private.can_manage_subject(cw.class_id, cw.subject_id)
               or private.has_school_role(
                   c.school_id,
-                  array['school_admin', 'head_teacher']::public.school_role[]
+                  array['head_teacher']::public.school_role[]
               )
           )
     );
@@ -575,7 +613,7 @@ begin
         raise exception using errcode = '42501', message = 'Only student accounts can use a student class code.';
     end if;
 
-    if length(trim(coalesce(p_code, ''))) < 8 then
+    if length(trim(coalesce(p_code, ''))) not between 8 and 64 then
         raise exception using errcode = '22023', message = 'Enter a valid class code.';
     end if;
 
@@ -623,7 +661,7 @@ declare
     v_code text;
 begin
     if auth.uid() is null or not private.can_manage_class(p_class_id) then
-        raise exception using errcode = '42501', message = 'Only the adviser or school administrator can rotate this class code.';
+        raise exception using errcode = '42501', message = 'Only the class adviser can rotate this class code.';
     end if;
 
     update public.class_codes
@@ -678,6 +716,13 @@ begin
     end if;
 
     v_email := nullif(lower(trim(coalesce(p_teacher_email, ''))), '');
+    if v_email is not null
+       and (
+           length(v_email) > 254
+           or v_email !~ '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
+       ) then
+        raise exception using errcode = '22023', message = 'Enter a valid teacher email address.';
+    end if;
     v_code := upper(replace(gen_random_uuid()::text, '-', ''));
 
     insert into public.class_codes (
@@ -717,19 +762,23 @@ declare
     v_use_count integer;
     v_teacher_type public.account_type;
     v_auth_email text;
+    v_email_confirmed boolean;
 begin
     if auth.uid() is null then
         raise exception using errcode = '42501', message = 'Sign in before accepting a teacher invitation.';
     end if;
 
-    select p.account_type, lower(u.email)
-    into v_teacher_type, v_auth_email
+    select p.account_type, lower(u.email), u.email_confirmed_at is not null
+    into v_teacher_type, v_auth_email, v_email_confirmed
     from public.profiles p
     join auth.users u on u.id = p.user_id
     where p.user_id = auth.uid();
 
     if v_teacher_type is distinct from 'teacher' then
         raise exception using errcode = '42501', message = 'Only teacher accounts can use a teacher invitation.';
+    end if;
+    if length(trim(coalesce(p_code, ''))) not between 8 and 64 then
+        raise exception using errcode = '22023', message = 'Enter a valid teacher invitation code.';
     end if;
 
     select cc.id, cc.class_id, cc.email_restriction, cc.expires_at, cc.revoked_at, cc.use_limit, cc.use_count
@@ -754,6 +803,9 @@ begin
     if v_email_restriction is not null and v_email_restriction is distinct from v_auth_email then
         raise exception using errcode = '42501', message = 'This invitation is for a different teacher email address.';
     end if;
+    if v_email_restriction is not null and not v_email_confirmed then
+        raise exception using errcode = '42501', message = 'Confirm your teacher account email before using this restricted invitation.';
+    end if;
 
     insert into public.class_teacher_subjects (class_id, subject_id, teacher_id, assigned_by)
     select v_class_id, ccs.subject_id, auth.uid(), cc.created_by
@@ -770,6 +822,140 @@ begin
 end;
 $$;
 
+create or replace function public.request_teacher_access(p_role public.school_role)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth, private
+as $$
+declare
+    v_school_id uuid;
+    v_account_type public.account_type;
+    v_request_status text;
+begin
+    if auth.uid() is null then
+        raise exception using errcode = '42501', message = 'Sign in before requesting a school role.';
+    end if;
+    if p_role is null or p_role not in ('adviser', 'head_teacher') then
+        raise exception using errcode = '22023', message = 'Request Adviser or Head Teacher access.';
+    end if;
+
+    select p.account_type into v_account_type
+    from public.profiles p
+    where p.user_id = auth.uid();
+    if v_account_type is distinct from 'teacher' then
+        raise exception using errcode = '42501', message = 'Only teacher accounts can request a school role.';
+    end if;
+
+    select s.id into v_school_id
+    from public.schools s
+    where s.slug = 'etala';
+    if v_school_id is null then
+        raise exception using errcode = 'P0002', message = 'The E-Tala school is not configured.';
+    end if;
+
+    select tar.status into v_request_status
+    from public.teacher_access_requests tar
+    where tar.user_id = auth.uid()
+    for update;
+
+    if found then
+        if v_request_status = 'pending' then
+            raise exception using errcode = '22023', message = 'Your school role request is already pending.';
+        end if;
+        if v_request_status = 'approved' then
+            raise exception using errcode = '22023', message = 'Your school role request has already been approved.';
+        end if;
+
+        update public.teacher_access_requests
+        set school_id = v_school_id,
+            status = 'pending',
+            requested_role = p_role,
+            approved_role = null,
+            requested_at = now(),
+            reviewed_by = null,
+            reviewed_at = null
+        where user_id = auth.uid();
+    else
+        insert into public.teacher_access_requests (user_id, school_id, requested_role)
+        values (auth.uid(), v_school_id, p_role);
+    end if;
+end;
+$$;
+
+create or replace function public.review_teacher_access_request(
+    p_user_id uuid,
+    p_decision text,
+    p_role public.school_role default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth, private
+as $$
+declare
+    v_school_id uuid;
+    v_request_status text;
+    v_account_type public.account_type;
+begin
+    if auth.uid() is null then
+        raise exception using errcode = '42501', message = 'Sign in before reviewing teacher access.';
+    end if;
+
+    select tar.school_id, tar.status
+    into v_school_id, v_request_status
+    from public.teacher_access_requests tar
+    where tar.user_id = p_user_id
+    for update;
+
+    if v_school_id is null then
+        raise exception using errcode = 'P0002', message = 'That teacher access request could not be found.';
+    end if;
+    if not private.has_school_role(v_school_id, array['school_admin']::public.school_role[]) then
+        raise exception using errcode = '42501', message = 'Only a school administrator can review teacher access.';
+    end if;
+    if p_user_id = auth.uid() then
+        raise exception using errcode = '42501', message = 'A school administrator cannot approve their own teacher role.';
+    end if;
+    if v_request_status <> 'pending' then
+        raise exception using errcode = '22023', message = 'This teacher access request has already been reviewed.';
+    end if;
+
+    select p.account_type into v_account_type
+    from public.profiles p
+    where p.user_id = p_user_id;
+
+    if v_account_type is distinct from 'teacher' then
+        raise exception using errcode = '22023', message = 'Only a teacher account can receive a teacher role.';
+    end if;
+
+    if p_decision = 'approved' then
+        if p_role is null or p_role not in ('adviser', 'head_teacher') then
+            raise exception using errcode = '22023', message = 'Choose Adviser or Head Teacher for an approval.';
+        end if;
+
+        insert into public.school_staff (school_id, user_id, role, approved_by)
+        values (v_school_id, p_user_id, p_role, auth.uid())
+        on conflict (school_id, user_id, role) do nothing;
+
+        update public.teacher_access_requests
+        set status = 'approved',
+            approved_role = p_role,
+            reviewed_by = auth.uid(),
+            reviewed_at = now()
+        where user_id = p_user_id;
+    elsif p_decision = 'rejected' and p_role is null then
+        update public.teacher_access_requests
+        set status = 'rejected',
+            reviewed_by = auth.uid(),
+            reviewed_at = now()
+        where user_id = p_user_id;
+    else
+        raise exception using errcode = '22023', message = 'Choose approve or reject; approvals require a role.';
+    end if;
+end;
+$$;
+
 create or replace function public.etala_health_check()
 returns text
 language sql
@@ -781,7 +967,8 @@ as $$
         when coalesce((
             select bool_and(c.relrowsecurity)
             from unnest(array[
-                'schools', 'profiles', 'school_staff', 'classes', 'subjects',
+                'schools', 'profiles', 'school_staff', 'teacher_access_requests',
+                'classes', 'subjects',
                 'class_students', 'class_teacher_subjects', 'class_codes',
                 'class_code_subjects', 'grading_periods', 'classwork',
                 'student_score_reports', 'official_scores', 'score_review_requests',
@@ -795,6 +982,8 @@ as $$
          and to_regprocedure('public.rotate_student_class_code(uuid)') is not null
          and to_regprocedure('public.create_teacher_invitation(uuid,uuid[],text)') is not null
          and to_regprocedure('public.accept_teacher_invitation(text)') is not null
+         and to_regprocedure('public.request_teacher_access(public.school_role)') is not null
+         and to_regprocedure('public.review_teacher_access_request(uuid,text,public.school_role)') is not null
          and exists (
              select 1 from pg_catalog.pg_trigger
              where tgrelid = 'auth.users'::regclass
@@ -813,6 +1002,9 @@ security definer
 set search_path = pg_catalog, public, private
 as $$
 begin
+    if new.description is not null and length(new.description) > 2000 then
+        raise exception using errcode = '22023', message = 'Classwork instructions must be 2000 characters or fewer.';
+    end if;
     if not exists (
         select 1 from public.subjects s
         where s.id = new.subject_id and s.class_id = new.class_id
@@ -972,6 +1164,7 @@ create trigger score_review_status_timestamps before update on public.score_revi
 alter table public.schools enable row level security;
 alter table public.profiles enable row level security;
 alter table public.school_staff enable row level security;
+alter table public.teacher_access_requests enable row level security;
 alter table public.classes enable row level security;
 alter table public.subjects enable row level security;
 alter table public.class_students enable row level security;
@@ -991,7 +1184,10 @@ grant usage on schema private to authenticated;
 grant select on public.schools to authenticated;
 grant select (user_id, account_type, full_name, created_at) on public.profiles to authenticated;
 grant update (full_name) on public.profiles to authenticated;
+revoke all on public.school_staff from public, anon, authenticated;
 grant select on public.school_staff to authenticated;
+revoke all on public.teacher_access_requests from public, anon, authenticated;
+grant select on public.teacher_access_requests to authenticated;
 grant select on public.classes to authenticated;
 grant update (name, grade_level, section) on public.classes to authenticated;
 grant select, insert, update, delete on public.subjects to authenticated;
@@ -1033,6 +1229,14 @@ create policy profiles_update_self on public.profiles
 
 drop policy if exists school_staff_read_self_or_admin on public.school_staff;
 create policy school_staff_read_self_or_admin on public.school_staff
+    for select to authenticated
+    using (
+        user_id = auth.uid()
+        or private.has_school_role(school_id, array['school_admin']::public.school_role[])
+    );
+
+drop policy if exists teacher_access_requests_read_self_or_admin on public.teacher_access_requests;
+create policy teacher_access_requests_read_self_or_admin on public.teacher_access_requests
     for select to authenticated
     using (
         user_id = auth.uid()
@@ -1085,7 +1289,7 @@ create policy class_students_read_self_or_class_staff on public.class_students
         or exists (
             select 1 from public.classes c
             where c.id = class_students.class_id
-              and private.has_school_role(c.school_id, array['school_admin', 'head_teacher']::public.school_role[])
+            and private.has_school_role(c.school_id, array['head_teacher']::public.school_role[])
         )
     );
 
@@ -1276,12 +1480,16 @@ revoke all on function public.join_class_by_code(text) from public, anon;
 revoke all on function public.rotate_student_class_code(uuid) from public, anon;
 revoke all on function public.create_teacher_invitation(uuid, uuid[], text) from public, anon;
 revoke all on function public.accept_teacher_invitation(text) from public, anon;
+revoke all on function public.request_teacher_access(public.school_role) from public, anon;
+revoke all on function public.review_teacher_access_request(uuid, text, public.school_role) from public, anon;
 revoke all on function public.etala_health_check() from public;
 grant execute on function public.create_adviser_class(text, text, text, text[]) to authenticated;
 grant execute on function public.join_class_by_code(text) to authenticated;
 grant execute on function public.rotate_student_class_code(uuid) to authenticated;
 grant execute on function public.create_teacher_invitation(uuid, uuid[], text) to authenticated;
 grant execute on function public.accept_teacher_invitation(text) to authenticated;
+grant execute on function public.request_teacher_access(public.school_role) to authenticated;
+grant execute on function public.review_teacher_access_request(uuid, text, public.school_role) to authenticated;
 grant execute on function public.etala_health_check() to anon, authenticated;
 
 -- Bootstrap: after a trusted teacher account signs up and confirms email,
@@ -1295,25 +1503,7 @@ grant execute on function public.etala_health_check() to anon, authenticated;
 -- where s.slug = 'etala'
 -- on conflict (school_id, user_id, role) do nothing;
 --
--- To approve another teacher as an adviser or head teacher, run a similar
--- statement from the SQL Editor using the teacher's and admin's confirmed emails:
---
--- insert into public.school_staff (school_id, user_id, role, approved_by)
--- select s.id, target.user_id, 'adviser', admin.user_id
--- from public.schools s
--- join public.profiles target on target.account_type = 'teacher'
--- join auth.users target_auth on target_auth.id = target.user_id
--- join public.profiles admin on admin.account_type = 'teacher'
--- join auth.users admin_auth on admin_auth.id = admin.user_id
--- where s.slug = 'etala'
---   and lower(target_auth.email) = lower('TEACHER_EMAIL')
---   and lower(admin_auth.email) = lower('SCHOOL_ADMIN_EMAIL')
---   and exists (
---       select 1 from public.school_staff ss
---       where ss.school_id = s.id
---         and ss.user_id = admin.user_id
---         and ss.role = 'school_admin'
---   )
--- on conflict (school_id, user_id, role) do nothing;
---
--- Replace 'adviser' with 'head_teacher' to grant read-only school-wide access.
+-- Teachers may request Adviser or Head Teacher access in the app. A signed-in
+-- school administrator reviews requests in the teacher dashboard. Subject
+-- teachers receive no school role: an adviser invites them to specific subjects
+-- with a one-use code.

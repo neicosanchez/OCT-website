@@ -15,6 +15,7 @@ const authError = document.querySelector("#auth-error");
 const authSubmit = document.querySelector("#auth-submit");
 const authModeToggle = document.querySelector("#auth-mode-toggle");
 const fullNameField = document.querySelector("#full-name-field");
+const teacherAccessGuide = document.querySelector("#teacher-access-guide");
 
 const state = {
     role: "",
@@ -94,11 +95,14 @@ const state = {
         classworks: [],
         roles: [],
         assignments: [],
+        accessRequests: [],
+        accessRequest: null,
         roster: [],
         scoreRows: [],
         canCreateClass: false,
         inviteClassId: "",
-        inviteCode: ""
+        inviteCode: "",
+        workFormId: ""
     }
 };
 
@@ -129,6 +133,7 @@ const formatDate = (dateValue) => {
 };
 
 const isPassing = (score, passingScore) => Number(score) >= Number(passingScore);
+const hasAtMostTwoDecimals = (value) => /^\d+(?:\.\d{1,2})?$/.test(value);
 
 function showToast(message) {
     toast.textContent = message;
@@ -168,8 +173,13 @@ function updateAuthMode() {
     const signingUp = authMode === "sign-up";
     document.querySelector("#auth-title").textContent = signingUp ? "Create your account" : "Sign in";
     document.querySelector("#auth-description").textContent = signingUp
-        ? `Create a ${selectedRole} account. Teacher accounts need school approval before class access.`
-        : `Sign in to your ${selectedRole} account to continue.`;
+        ? selectedRole === "teacher"
+            ? "Create a teacher account, then follow the access steps below."
+            : "Create a student account to join your registered class with its student code."
+        : selectedRole === "teacher"
+            ? "Sign in to your teacher account. If you still need school access, follow the steps below."
+            : "Sign in to your student account to continue.";
+    teacherAccessGuide.hidden = selectedRole !== "teacher";
     fullNameField.hidden = !signingUp;
     fullNameField.querySelector("input").required = signingUp;
     authForm.querySelector('[name="password"]').autocomplete = signingUp ? "new-password" : "current-password";
@@ -225,16 +235,17 @@ async function loadLiveWorkspace(session) {
                     .single(),
                 "Loading your class failed"
             );
-            const [subjects, classworks, visibleProfiles, classTeachers, reports, officialScores, reviews, notifications] = await Promise.all([
+            const [subjects, classworks, visibleProfiles, classTeachers, reports, officialScores, scoreAudit, reviews, notifications] = await Promise.all([
                 supabase.from("subjects").select("id, name").eq("class_id", classId).order("name"),
                 supabase.from("classwork")
-                    .select("id, class_id, subject_id, title, description, due_at, max_score, passing_score, is_required")
+                    .select("id, class_id, subject_id, grading_period_id, title, description, due_at, max_score, passing_score, is_required")
                     .eq("class_id", classId)
                     .order("due_at", { ascending: true, nullsFirst: false }),
                 supabase.from("profiles").select("user_id, full_name, account_type"),
                 supabase.from("class_teacher_subjects").select("teacher_id").eq("class_id", classId),
                 supabase.from("student_score_reports").select("classwork_id, score, note").eq("student_id", userId),
                 supabase.from("official_scores").select("classwork_id, score").eq("student_id", userId),
+                supabase.from("official_score_audit").select("classwork_id, old_score").eq("student_id", userId),
                 supabase.from("score_review_requests")
                     .select("id, classwork_id, message, status, created_at")
                     .eq("student_id", userId)
@@ -251,6 +262,7 @@ async function loadLiveWorkspace(session) {
             const teacherRows = requireData(classTeachers, "Loading teacher assignments failed");
             const reportRows = requireData(reports, "Loading your reported scores failed");
             const officialRows = requireData(officialScores, "Loading your official scores failed");
+            const auditRows = requireData(scoreAudit, "Loading your score history failed");
             const reviewRows = requireData(reviews, "Loading score review requests failed");
             const notificationRows = requireData(notifications, "Loading notifications failed");
             const profilesById = new Map(profileRows.map((profile) => [profile.user_id, profile]));
@@ -258,6 +270,13 @@ async function loadLiveWorkspace(session) {
             const reportsByWork = new Map(reportRows.map((record) => [record.classwork_id, record]));
             const officialByWork = new Map(officialRows.map((record) => [record.classwork_id, record]));
             const reviewsByWork = new Map(reviewRows.map((record) => [record.classwork_id, record]));
+            const auditByWork = new Map();
+            auditRows.forEach((record) => {
+                if (!auditByWork.has(record.classwork_id)) {
+                    auditByWork.set(record.classwork_id, []);
+                }
+                auditByWork.get(record.classwork_id).push(record);
+            });
             const adviser = profilesById.get(classRecord.adviser_id);
 
             state.student = {
@@ -281,6 +300,7 @@ async function loadLiveWorkspace(session) {
                     return {
                         id: work.id,
                         title: work.title,
+                        description: work.description || "",
                         subject: subjectsById.get(work.subject_id)?.name || "Subject",
                         due: work.due_at,
                         maxScore: work.max_score,
@@ -288,6 +308,7 @@ async function loadLiveWorkspace(session) {
                         isRequired: work.is_required,
                         reportedScore: report?.score ?? null,
                         officialScore: official?.score ?? null,
+                        officialCorrected: (auditByWork.get(work.id) || []).some((record) => record.old_score !== null),
                         note: report?.note || "",
                         reviewRequested: Boolean(review),
                         reviewId: review?.id || "",
@@ -297,22 +318,38 @@ async function loadLiveWorkspace(session) {
             };
         }
     } else {
-        const [staffResult, classResult, assignmentResult] = await Promise.all([
+        const [staffResult, ownRequestResult] = await Promise.all([
             supabase.from("school_staff").select("school_id, role").eq("user_id", userId),
+            supabase.from("teacher_access_requests")
+                .select("status, requested_role, approved_role, requested_at, reviewed_at")
+                .eq("user_id", userId)
+                .maybeSingle()
+        ]);
+        const staffRows = requireData(staffResult, "Loading teacher approvals failed");
+        const ownAccessRequest = requireData(ownRequestResult, "Loading your teacher access request failed");
+        const isSchoolAdmin = staffRows.some((row) => row.role === "school_admin");
+        const [classResult, assignmentResult, requestResult] = await Promise.all([
             supabase.from("classes")
                 .select("id, school_id, name, grade_level, section, adviser_id")
                 .order("created_at", { ascending: true }),
-            supabase.from("class_teacher_subjects").select("class_id, subject_id").eq("teacher_id", userId)
+            supabase.from("class_teacher_subjects").select("class_id, subject_id").eq("teacher_id", userId),
+            isSchoolAdmin
+                ? supabase.from("teacher_access_requests")
+                    .select("user_id, requested_role, requested_at")
+                    .eq("status", "pending")
+                    .neq("user_id", userId)
+                    .order("requested_at", { ascending: true })
+                : Promise.resolve({ data: [], error: null })
         ]);
-        const staffRows = requireData(staffResult, "Loading teacher approvals failed");
         const classRows = requireData(classResult, "Loading assigned classes failed");
         const assignments = requireData(assignmentResult, "Loading subject assignments failed");
+        const accessRequests = requireData(requestResult, "Loading teacher access requests failed");
         const classIds = classRows.map((classroom) => classroom.id);
         const [subjectRows, workRows, rosterRows] = classIds.length
             ? await Promise.all([
                 supabase.from("subjects").select("id, class_id, name").in("class_id", classIds).order("name"),
                 supabase.from("classwork")
-                    .select("id, class_id, subject_id, title, description, due_at, max_score, passing_score, is_required")
+                    .select("id, class_id, subject_id, grading_period_id, title, description, due_at, max_score, passing_score, is_required")
                     .in("class_id", classIds)
                     .order("due_at", { ascending: true, nullsFirst: false }),
                 supabase.from("class_students").select("class_id, student_id").in("class_id", classIds)
@@ -324,9 +361,11 @@ async function loadLiveWorkspace(session) {
         const roster = requireData(rosterRows, "Loading class rosters failed");
         const workIds = works.map((work) => work.id);
         const studentIds = [...new Set(roster.map((row) => row.student_id))];
+        const requestUserIds = accessRequests.map((request) => request.user_id);
+        const visibleUserIds = [...new Set([...studentIds, ...requestUserIds])];
         const [profileResult, reportResult, officialResult, reviewResult] = await Promise.all([
-            studentIds.length
-                ? supabase.from("profiles").select("user_id, full_name").in("user_id", studentIds)
+            visibleUserIds.length
+                ? supabase.from("profiles").select("user_id, full_name").in("user_id", visibleUserIds)
                 : Promise.resolve({ data: [], error: null }),
             workIds.length
                 ? supabase.from("student_score_reports").select("classwork_id, student_id, score, note").in("classwork_id", workIds)
@@ -335,7 +374,7 @@ async function loadLiveWorkspace(session) {
                 ? supabase.from("official_scores").select("classwork_id, student_id, score, updated_at").in("classwork_id", workIds)
                 : Promise.resolve({ data: [], error: null }),
             workIds.length
-                ? supabase.from("score_review_requests").select("id, classwork_id, student_id, message, status").in("classwork_id", workIds)
+                ? supabase.from("score_review_requests").select("id, classwork_id, student_id, message, status").in("classwork_id", workIds).eq("status", "pending")
                 : Promise.resolve({ data: [], error: null })
         ]);
 
@@ -343,23 +382,43 @@ async function loadLiveWorkspace(session) {
         const reports = requireData(reportResult, "Loading student reports failed");
         const officialScores = requireData(officialResult, "Loading official scores failed");
         const reviews = requireData(reviewResult, "Loading review requests failed");
+        const auditResult = workIds.length
+            ? await supabase.from("official_score_audit")
+                .select("classwork_id, student_id, old_score")
+                .in("classwork_id", workIds)
+            : { data: [], error: null };
+        const auditRows = requireData(auditResult, "Loading official score history failed");
         const subjectsById = new Map(subjects.map((subject) => [subject.id, subject]));
         const classesById = new Map(classRows.map((classroom) => [classroom.id, classroom]));
         const profileById = new Map(teacherProfiles.map((profile) => [profile.user_id, profile]));
+        const mappedAccessRequests = accessRequests.map((request) => {
+            const profile = profileById.get(request.user_id);
+            if (!profile) {
+                throw new Error("A teacher access request has no visible profile. Check the Supabase profile access policy.");
+            }
+            return {
+                userId: request.user_id,
+                name: profile.full_name,
+                requestedRole: request.requested_role,
+                requestedAt: request.requested_at
+            };
+        });
 
         state.teacher = {
             ...state.teacher,
             name: state.profile.full_name,
             roles: staffRows.map((row) => row.role),
             assignments,
-            canCreateClass: staffRows.some((row) => ["adviser", "school_admin"].includes(row.role)),
+            accessRequests: mappedAccessRequests,
+            accessRequest: ownAccessRequest,
+            canCreateClass: staffRows.some((row) => row.role === "adviser"),
             classes: classRows.map((classroom) => ({
                 id: classroom.id,
                 name: classroom.name,
                 grade: classroom.grade_level,
                 section: classroom.section,
                 adviserId: classroom.adviser_id,
-                manageable: classroom.adviser_id === userId || staffRows.some((row) => row.role === "school_admin"),
+                manageable: classroom.adviser_id === userId,
                 subjects: subjects.filter((subject) => subject.class_id === classroom.id)
             })),
             classworks: works.map((work) => ({
@@ -368,20 +427,23 @@ async function loadLiveWorkspace(session) {
                 className: `${classesById.get(work.class_id)?.grade_level || ""} ${classesById.get(work.class_id)?.name || ""}`.trim(),
                 subjectId: work.subject_id,
                 title: work.title,
+                description: work.description || "",
                 subject: subjectsById.get(work.subject_id)?.name || "Subject",
                 due: work.due_at,
                 maxScore: work.max_score,
                 passingScore: work.passing_score,
-                isRequired: work.is_required
+                isRequired: work.is_required,
+                gradingPeriodId: work.grading_period_id
             })),
             roster: roster.map((row) => ({
                 classId: row.class_id,
                 studentId: row.student_id,
                 name: profileById.get(row.student_id)?.full_name || "Student"
             })),
-            scoreRows: { reports, officialScores, reviews },
+            scoreRows: { reports, officialScores, reviews, audit: auditRows },
             inviteClassId: "",
-            inviteCode: ""
+            inviteCode: "",
+            workFormId: ""
         };
     }
 
@@ -650,7 +712,9 @@ function renderStudentOverview() {
     const reviewCount = state.student.classworks.filter((item) => item.reviewRequested).length;
 
     const notifications = state.student.notifications.length
-        ? `<section class="notification-list" aria-label="Notifications">${state.student.notifications.slice(0, 3).map((notification) => `<p><span aria-hidden="true">✉</span>${escapeHtml(notification.message)}</p>`).join("")}</section>`
+        ? `<section class="notification-list" aria-label="Notifications">${state.student.notifications.slice(0, 3).map((notification) => `
+            <p><span aria-hidden="true">✉</span><span>${escapeHtml(notification.message)}</span><button class="quiet-button" type="button" data-action="mark-notification-read" data-id="${escapeHtml(notification.id)}">Mark read</button></p>
+        `).join("")}</section>`
         : "";
 
     return `
@@ -788,7 +852,11 @@ function renderStudentWorkCard(item) {
         scoreRows.push(renderScoreRow("Your reported score", item.reportedScore, item));
     }
     if (hasOfficial) {
-        scoreRows.push(renderScoreRow("Teacher's official score", item.officialScore, item));
+        scoreRows.push(renderScoreRow(
+            item.officialCorrected ? "Teacher-corrected score" : "Teacher-recorded score",
+            item.officialScore,
+            item
+        ));
     }
 
     const noScores = !hasReport && !hasOfficial;
@@ -803,9 +871,11 @@ function renderStudentWorkCard(item) {
                 </div>
                 <span class="due-label">Due ${escapeHtml(formatDate(item.due))}</span>
             </div>
-            <div class="work-meta"><span>Max ${escapeHtml(item.maxScore)} points</span><span>Passing: ${escapeHtml(item.passingScore)}</span></div>
+            <div class="work-meta"><span>Max ${escapeHtml(item.maxScore)} points</span><span>Passing: ${escapeHtml(item.passingScore)}</span><span>${item.isRequired ? "Required" : "Optional"}</span></div>
+            ${item.description ? `<p class="work-description">${escapeHtml(item.description)}</p>` : ""}
             <div class="score-rows">
                 ${noScores ? `<span class="status-pill status-missing">Missing</span>` : scoreRows.join("")}
+                ${hasReport && !hasOfficial ? `<span class="status-pill status-reported">Reported · awaiting official score</span>` : ""}
             </div>
             ${item.reviewRequested ? `<div class="review-request"><strong>Review requested</strong><span>${escapeHtml(item.reviewMessage || "Please check your reported score.")}</span></div>` : ""}
             ${item.note ? `<p class="student-note"><strong>Your note:</strong> ${escapeHtml(item.note)}</p>` : ""}
@@ -835,10 +905,10 @@ function renderReportForm(item) {
             <div class="form-heading"><strong>Your reported score</strong><span>This won't change the teacher's official score.</span></div>
             <div class="form-row">
                 <label>Score (0–${escapeHtml(item.maxScore)})
-                    <input name="score" type="number" inputmode="decimal" step="any" autocomplete="off" aria-describedby="score-error-${escapeHtml(item.id)}" value="${item.reportedScore === null ? "" : escapeHtml(item.reportedScore)}">
+                    <input name="score" type="number" inputmode="decimal" min="0" max="${escapeHtml(item.maxScore)}" step="0.01" autocomplete="off" aria-describedby="score-error-${escapeHtml(item.id)}" value="${item.reportedScore === null ? "" : escapeHtml(item.reportedScore)}">
                 </label>
-                <label class="note-field">Optional note
-                    <input name="note" type="text" maxlength="240" value="${escapeHtml(item.note)}" placeholder="Add a note for yourself">
+                <label class="note-field">Optional note for your teacher
+                    <input name="note" type="text" maxlength="240" value="${escapeHtml(item.note)}" placeholder="Add a note for your teacher">
                 </label>
             </div>
             <p id="score-error-${escapeHtml(item.id)}" class="form-error" aria-live="polite"></p>
@@ -870,24 +940,42 @@ function renderTeacherOverview() {
     const classCount = state.teacher.classes.length;
     const activityCount = state.teacher.classworks.length;
     const canCreateClass = state.demoMode || state.teacher.canCreateClass;
+    const isSchoolAdmin = !state.demoMode && state.teacher.roles.includes("school_admin");
+    const isHeadTeacher = !state.demoMode && state.teacher.roles.includes("head_teacher");
+    const accessRequestRejected = state.teacher.accessRequest?.status === "rejected";
+    const accessRequestPending = state.teacher.accessRequest?.status === "pending";
     const hasTeacherAccess = canCreateClass
         || state.teacher.assignments.length > 0
-        || state.teacher.roles.includes("head_teacher");
+        || state.teacher.roles.includes("head_teacher")
+        || isSchoolAdmin;
     const classSetup = classCount
         ? renderTeacherClassCards()
         : canCreateClass
             ? `<div class="empty-state"><span class="empty-icon" aria-hidden="true">✳</span><h3>Your workspace starts here</h3><p>Create a class as an adviser, then add the subjects and activities your students need.</p><button class="small-button" type="button" data-action="open-class-form">Create class</button></div>`
-            : `<div class="empty-state"><span class="empty-icon" aria-hidden="true">⌑</span><h3>Teacher access is pending</h3><p>Your teacher account does not receive class permissions until an administrator or adviser approves it.</p></div>`;
+            : isSchoolAdmin
+                ? `<div class="empty-state"><span class="empty-icon" aria-hidden="true">⌑</span><h3>School administration</h3><p>Administrator access is limited to teacher-role approvals. Advisers manage class and score records.</p></div>`
+                : isHeadTeacher
+                    ? `<div class="empty-state"><span class="empty-icon" aria-hidden="true">⌑</span><h3>Read-only school overview</h3><p>No class records are available to review yet.</p></div>`
+                        : `<div class="empty-state"><span class="empty-icon" aria-hidden="true">⌑</span><h3>${accessRequestRejected ? "School role request declined" : accessRequestPending ? "School role request pending" : "No class access yet"}</h3><p>${accessRequestRejected ? "You may still accept a subject invitation from an adviser. Contact the school administrator if you need to discuss this decision." : accessRequestPending ? "A school administrator is reviewing your Adviser or Head Teacher request. A subject invitation is a separate, class-scoped path." : "Accept a subject invitation from an adviser, or ask a school administrator to review your school-role request."}</p></div>`;
+    const welcomeText = isSchoolAdmin
+        ? "Review school-level teacher role requests. Class and score access stays with authorized class staff."
+        : isHeadTeacher
+            ? "Review class, teacher, student, and score information across the school. You have read-only access."
+        : hasTeacherAccess
+            ? "Manage the classes and subjects assigned to you."
+            : "Accept a subject invitation from an adviser, or request a school role for administrator review.";
 
     return `
         <section class="dashboard-welcome">
             <div>
                 <p class="eyebrow">${state.demoMode ? "TEACHER WORKSPACE PREVIEW" : "TEACHER WORKSPACE"}</p>
                 <h1>Welcome, ${escapeHtml(state.teacher.name.split(" ")[0])}</h1>
-                <p>${hasTeacherAccess ? "Manage the classes and subjects assigned to you." : "Use an invitation code from an adviser, or wait for school approval."}</p>
+                <p>${welcomeText}</p>
             </div>
             ${canCreateClass ? `<button class="primary-button compact-button" type="button" data-action="open-class-form">+ Create a class</button>` : ""}
         </section>
+        ${renderTeacherRoleRequest()}
+        ${renderTeacherAccessRequests()}
         <section class="stat-grid" aria-label="Teacher workspace summary">
             <article class="stat-card"><span class="stat-icon stat-icon-green" aria-hidden="true">▤</span><span class="stat-label">My classes</span><strong>${classCount}</strong></article>
             <article class="stat-card"><span class="stat-icon stat-icon-amber" aria-hidden="true">✎</span><span class="stat-label">Classwork items</span><strong>${activityCount}</strong></article>
@@ -920,8 +1008,10 @@ function renderTeacherClasses() {
             <div><p class="eyebrow">TEACHER WORKSPACE</p><h1>Your classes</h1><p>${state.demoMode ? "Create and organize classes in this local demo." : "Classes you advise or subjects assigned to you."}</p></div>
             ${state.demoMode || state.teacher.canCreateClass ? `<button class="primary-button compact-button" type="button" data-action="open-class-form">+ Create a class</button>` : ""}
         </section>
+        ${renderTeacherRoleRequest()}
+        ${renderTeacherAccessRequests()}
         <section class="surface-card">
-            ${state.teacher.classes.length ? renderTeacherClassCards() : `<div class="empty-state"><span class="empty-icon" aria-hidden="true">✳</span><h3>No classes yet</h3><p>${state.teacher.canCreateClass || state.demoMode ? "Create a class as an adviser to start organizing subjects and classwork." : "Your approved class assignments will appear here."}</p></div>`}
+            ${state.teacher.classes.length ? renderTeacherClassCards() : `<div class="empty-state"><span class="empty-icon" aria-hidden="true">✳</span><h3>No classes yet</h3><p>${state.teacher.canCreateClass || state.demoMode ? "Create a class as an adviser to start organizing subjects and classwork." : state.teacher.roles.includes("school_admin") ? "School administrator access does not include class or score records." : state.teacher.roles.includes("head_teacher") ? "There are no classes to oversee yet." : "Your approved class assignments will appear here."}</p></div>`}
             ${state.teacherClassFormOpen ? renderClassForm() : ""}
             ${!state.teacher.classes.length && !state.teacher.canCreateClass && !state.demoMode ? renderTeacherInvitationForm() : ""}
             ${state.teacher.inviteClassId ? renderTeacherInvitationCreator() : ""}
@@ -929,6 +1019,70 @@ function renderTeacherClasses() {
             ${state.teacher.generatedInviteCode ? renderTeacherCodeNotice() : ""}
         </section>
         ${state.demoMode ? `<p class="helper-text decision-note">Teacher-code joining and role approvals are not simulated as real permissions in demo mode.</p>` : ""}
+    `;
+}
+
+function renderTeacherAccessRequests() {
+    if (state.demoMode || !state.teacher.roles.includes("school_admin")) {
+        return "";
+    }
+
+    const requests = state.teacher.accessRequests.filter((request) => request.userId !== state.session?.user?.id);
+    return `
+        <section class="surface-card access-request-panel" aria-labelledby="access-request-title">
+            <div class="section-title-row">
+                <div><p class="eyebrow">SCHOOL ADMINISTRATION</p><h2 id="access-request-title">Teacher role requests</h2></div>
+            </div>
+            <p class="helper-text">Approving Adviser allows class creation and management. Head Teacher is read-only across the school. Subject access is granted separately by an adviser's invitation. Your own access request appears separately and cannot be approved by you.</p>
+            ${requests.length ? `<div class="access-request-list">${requests.map((request) => `
+                <article class="access-request-row">
+                    <div><strong>${escapeHtml(request.name)}</strong><span>Requested ${escapeHtml(request.requestedRole === "adviser" ? "Adviser" : "Head Teacher")} · ${escapeHtml(formatDate(request.requestedAt?.slice(0, 10)))}</span></div>
+                    <div class="work-card-actions">
+                        <button class="small-button" type="button" data-action="review-teacher-access" data-user-id="${escapeHtml(request.userId)}" data-decision="approved" data-role="adviser">Approve as Adviser</button>
+                        <button class="small-button" type="button" data-action="review-teacher-access" data-user-id="${escapeHtml(request.userId)}" data-decision="approved" data-role="head_teacher">Approve as Head Teacher</button>
+                        <button class="quiet-button" type="button" data-action="review-teacher-access" data-user-id="${escapeHtml(request.userId)}" data-decision="rejected">Reject</button>
+                    </div>
+                </article>
+            `).join("")}</div>` : `<div class="empty-state"><h3>No other pending requests</h3><p>Teacher accounts that request Adviser or Head Teacher access appear here for review.</p></div>`}
+        </section>
+    `;
+}
+
+function renderTeacherRoleRequest() {
+    if (state.demoMode || state.teacher.roles.some((role) => ["adviser", "head_teacher"].includes(role))) {
+        return "";
+    }
+
+    const isSchoolAdmin = state.teacher.roles.includes("school_admin");
+    const request = state.teacher.accessRequest;
+    if (request?.status === "pending") {
+        const roleName = request.requested_role === "adviser" ? "Adviser" : "Head Teacher";
+        return `
+            <section class="surface-card access-request-panel" aria-live="polite">
+                <p class="eyebrow">SCHOOL ROLE REQUEST</p>
+                <h2>Request pending</h2>
+                <p class="helper-text">${isSchoolAdmin
+                    ? `Your request for ${roleName} access must be reviewed by a different School Administrator; your administrator role does not grant class or score access. If you are the only administrator, ask your trusted E-Tala setup contact to provision another administrator first.`
+                    : `Your request for ${roleName} access is awaiting School Administrator review. While you wait, it does not grant class or score access. If your school has no administrator set up yet, contact your E-Tala setup contact; the first administrator must be provisioned by a trusted operator.`}</p>
+            </section>
+        `;
+    }
+
+    return `
+        <form class="inline-form role-request-form" data-form="request-teacher-access" novalidate>
+            <div class="form-heading"><strong>${request?.status === "rejected" ? "Request school role access again" : isSchoolAdmin ? "Need separate teacher access too?" : "What kind of teacher access do you need?"}</strong><span>${isSchoolAdmin
+                ? "School Administrator access is for reviewing requests only. Request Adviser to manage classes or Head Teacher for read-only school oversight; another administrator must approve. For subject teaching, ask an Adviser for an invitation."
+                : "Choose Adviser to create and manage classes, or Head Teacher for read-only school oversight. A School Administrator must approve either request. Teaching a subject? Ask an Adviser to invite you instead."}</span></div>
+            <label>Intended school role
+                <select name="role" required>
+                    <option value="">Choose a role</option>
+                    <option value="adviser">Adviser (can create and manage classes)</option>
+                    <option value="head_teacher">Head Teacher (read-only school oversight)</option>
+                </select>
+            </label>
+            <p class="form-error" aria-live="polite"></p>
+            <div class="form-actions"><button class="small-button" type="submit">Send role request</button></div>
+        </form>
     `;
 }
 
@@ -953,7 +1107,7 @@ function renderTeacherClassCards() {
 }
 
 function getWritableSubjects(classroom) {
-    if (state.demoMode) {
+    if (state.demoMode || classroom.manageable) {
         return classroom.subjects;
     }
     const assignedIds = new Set(state.teacher.assignments
@@ -1057,8 +1211,16 @@ function renderTeacherClasswork() {
             <div class="section-title-row"><div><p class="eyebrow">ACTIVITIES</p><h2>Your classwork</h2></div></div>
             ${classworks.length ? `<div class="teacher-work-list">${classworks.map((item) => `
                 <article class="teacher-work-card">
-                    <div><span class="subject-label">${escapeHtml(item.subject)} · ${escapeHtml(item.className)}</span><h3>${escapeHtml(item.title)}</h3><p>Due ${escapeHtml(formatDate(item.due))}</p></div>
-                    <div class="teacher-work-scores"><span>Maximum <strong>${escapeHtml(item.maxScore)}</strong></span><span>Passing <strong>${escapeHtml(item.passingScore)}</strong></span></div>
+                    <div class="teacher-work-copy">
+                        <span class="subject-label">${escapeHtml(item.subject)} · ${escapeHtml(item.className)}</span>
+                        <h3>${escapeHtml(item.title)}</h3>
+                        ${item.description ? `<p>${escapeHtml(item.description)}</p>` : ""}
+                        <p>Due ${escapeHtml(formatDate(item.due))} · ${item.isRequired ? "Required" : "Optional"}</p>
+                    </div>
+                    <div class="teacher-work-actions">
+                        <div class="teacher-work-scores"><span>Maximum <strong>${escapeHtml(item.maxScore)}</strong></span><span>Passing <strong>${escapeHtml(item.passingScore)}</strong></span></div>
+                        ${canEditClasswork(item) ? `<button class="quiet-button" type="button" data-action="edit-classwork" data-id="${escapeHtml(item.id)}">Edit</button>` : ""}
+                    </div>
                 </article>
             `).join("")}</div>` : `<div class="empty-state"><span class="empty-icon" aria-hidden="true">✎</span><h3>No classwork yet</h3><p>${state.teacher.classes.length ? "Add an activity to one of your classes." : "Create a class first, then you can add classwork."}</p></div>`}
         </section>
@@ -1067,52 +1229,68 @@ function renderTeacherClasswork() {
 }
 
 function renderClassworkForm() {
-    const classOptions = state.teacher.classes.map((classroom) => `
-        <option value="${escapeHtml(classroom.id)}">${escapeHtml(classroom.grade)} · ${escapeHtml(classroom.name)}</option>
+    const work = state.teacher.classworks.find((item) => item.id === state.teacher.workFormId);
+    const editableClasses = state.teacher.classes.filter((classroom) =>
+        state.demoMode || getWritableSubjects(classroom).length > 0);
+    const selectedClassId = work?.classId || editableClasses[0]?.id || "";
+    const classOptions = editableClasses.map((classroom) => `
+        <option value="${escapeHtml(classroom.id)}"${classroom.id === selectedClassId ? " selected" : ""}>${escapeHtml(classroom.grade)} · ${escapeHtml(classroom.name)}</option>
     `).join("");
+    const selectedClass = state.teacher.classes.find((classroom) => classroom.id === selectedClassId);
+    const subjectOptions = selectedClass
+        ? getWritableSubjects(selectedClass).map((subject) => {
+            const value = typeof subject === "string" ? subject : subject.id;
+            const label = typeof subject === "string" ? subject : subject.name;
+            return `<option value="${escapeHtml(value)}"${value === work?.subjectId ? " selected" : ""}>${escapeHtml(label)}</option>`;
+        }).join("")
+        : "";
 
     return `
-        <form class="inline-form work-create-form" data-form="create-work" novalidate>
-            <div class="form-heading"><strong>New classwork</strong><span>Set the maximum and passing scores for this activity.</span></div>
+        <form class="inline-form work-create-form" data-form="create-work"${work ? ` data-work-id="${escapeHtml(work.id)}"` : ""} novalidate>
+            <div class="form-heading"><strong>${work ? "Edit classwork" : "New classwork"}</strong><span>Set the activity details and score thresholds. File attachments are not enabled.</span></div>
             <label>Activity title
-                <input name="title" type="text" maxlength="80" placeholder="e.g. Fractions practice" autocomplete="off">
+                <input name="title" type="text" maxlength="160" placeholder="e.g. Fractions practice" autocomplete="off" value="${escapeHtml(work?.title || "")}">
             </label>
             <div class="form-row">
                 <label>Class
-                    <select name="classId">${classOptions}</select>
+                    <select name="classId" required>${classOptions}</select>
                 </label>
                 <label>Subject
-                    <select name="subject"></select>
+                    <select name="subject" required>${subjectOptions}</select>
                 </label>
             </div>
+            <label>Instructions <span class="label-hint">Optional · up to 2,000 characters</span>
+                <textarea name="description" rows="3" maxlength="2000">${escapeHtml(work?.description || "")}</textarea>
+            </label>
             <div class="form-row">
                 <label>Maximum score
-                    <input name="maxScore" type="number" inputmode="decimal" step="any" placeholder="20">
+                    <input name="maxScore" type="number" inputmode="decimal" min="0.01" max="999999.99" step="0.01" placeholder="20" value="${work ? escapeHtml(work.maxScore) : ""}" required>
                 </label>
                 <label>Passing score
-                    <input name="passingScore" type="number" inputmode="decimal" step="any" placeholder="10">
+                    <input name="passingScore" type="number" inputmode="decimal" min="0" max="999999.99" step="0.01" placeholder="10" value="${work ? escapeHtml(work.passingScore) : ""}" required>
                 </label>
             </div>
             <label>Due date <span class="label-hint">Optional</span>
-                <input name="due" type="date">
+                <input name="due" type="date" value="${escapeHtml(work?.due || "")}">
             </label>
+            <label class="inline-checkbox"><input name="isRequired" type="checkbox"${work?.isRequired !== false ? " checked" : ""}> Required activity</label>
             <p class="form-error" aria-live="polite"></p>
             <div class="form-actions">
-                <button class="small-button" type="submit">Save classwork</button>
+                <button class="small-button" type="submit">${work ? "Save changes" : "Save classwork"}</button>
                 <button class="quiet-button" type="button" data-action="close-work-form">Cancel</button>
             </div>
         </form>
     `;
 }
 
-function updateWorkSubjectOptions(form, selectedClassId) {
+function updateWorkSubjectOptions(form, selectedClassId, selectedSubjectId = "") {
     const classroom = state.teacher.classes.find((item) => item.id === selectedClassId);
     const subjectSelect = form.querySelector('[name="subject"]');
     const subjects = classroom ? getWritableSubjects(classroom) : [];
     subjectSelect.innerHTML = subjects.map((subject) => {
         const value = typeof subject === "string" ? subject : subject.id;
         const label = typeof subject === "string" ? subject : subject.name;
-        return `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`;
+        return `<option value="${escapeHtml(value)}"${value === selectedSubjectId ? " selected" : ""}>${escapeHtml(label)}</option>`;
     }).join("");
 }
 
@@ -1127,6 +1305,14 @@ function renderTeacherScorebook() {
     const reportsByKey = new Map(state.teacher.scoreRows.reports.map((row) => [`${row.classwork_id}:${row.student_id}`, row]));
     const officialByKey = new Map(state.teacher.scoreRows.officialScores.map((row) => [`${row.classwork_id}:${row.student_id}`, row]));
     const reviewsByKey = new Map(state.teacher.scoreRows.reviews.map((row) => [`${row.classwork_id}:${row.student_id}`, row]));
+    const auditByKey = new Map();
+    state.teacher.scoreRows.audit.forEach((row) => {
+        const key = `${row.classwork_id}:${row.student_id}`;
+        if (!auditByKey.has(key)) {
+            auditByKey.set(key, []);
+        }
+        auditByKey.get(key).push(row);
+    });
     const rows = state.teacher.classworks.flatMap((work) => state.teacher.roster
         .filter((student) => student.classId === work.classId)
         .map((student) => {
@@ -1137,6 +1323,7 @@ function renderTeacherScorebook() {
                 report: reportsByKey.get(key),
                 official: officialByKey.get(key),
                 review: reviewsByKey.get(key),
+                officialCorrected: (auditByKey.get(key) || []).some((record) => record.old_score !== null),
                 canWrite: canWriteScores(work)
             };
         }));
@@ -1153,16 +1340,26 @@ function renderTeacherScorebook() {
 }
 
 function canWriteScores(work) {
-    return state.teacher.assignments.some((assignment) =>
+    const classroom = state.teacher.classes.find((item) => item.id === work.classId);
+    return Boolean(classroom?.manageable) || state.teacher.assignments.some((assignment) =>
         assignment.class_id === work.classId && assignment.subject_id === work.subjectId);
 }
 
-function renderScorebookRow({ work, student, report, official, review, canWrite }) {
+function canEditClasswork(work) {
+    const classroom = state.teacher.classes.find((item) => item.id === work.classId);
+    return state.demoMode || Boolean(classroom?.manageable) || state.teacher.assignments.some((assignment) =>
+        assignment.class_id === work.classId && assignment.subject_id === work.subjectId);
+}
+
+function renderScorebookRow({ work, student, report, official, review, officialCorrected, canWrite }) {
     const rowKey = `${work.id}:${student.studentId}`;
     const reportText = report ? `${escapeHtml(report.score)} / ${escapeHtml(work.maxScore)}` : "Not reported";
     const officialText = official ? `${escapeHtml(official.score)} / ${escapeHtml(work.maxScore)}` : "Missing";
+    const reportedStatus = report
+        ? `<span class="status-pill ${isPassing(report.score, work.passingScore) ? "status-passing" : "status-below"}">${isPassing(report.score, work.passingScore) ? "Reported · passing" : "Reported · below passing"}</span>`
+        : `<span class="status-pill status-missing">Not reported</span>`;
     const officialStatus = official
-        ? `<span class="status-pill ${isPassing(official.score, work.passingScore) ? "status-passing" : "status-below"}">${isPassing(official.score, work.passingScore) ? "Passing" : "Below passing"}</span>`
+        ? `<span class="status-pill ${isPassing(official.score, work.passingScore) ? "status-passing" : "status-below"}">${officialCorrected ? "Teacher-corrected" : "Teacher-recorded"} · ${isPassing(official.score, work.passingScore) ? "Passing" : "Below passing"}</span>`
         : `<span class="status-pill status-missing">Missing</span>`;
     const isScoreFormOpen = state.openOfficialScore === rowKey;
     const isReviewFormOpen = state.openReviewRequest === rowKey;
@@ -1174,7 +1371,7 @@ function renderScorebookRow({ work, student, report, official, review, canWrite 
                 <div class="teacher-work-scores"><span>Max <strong>${escapeHtml(work.maxScore)}</strong></span><span>Passing <strong>${escapeHtml(work.passingScore)}</strong></span></div>
             </div>
             <div class="scorebook-values">
-                <div><span>Student reported</span><strong>${reportText}</strong></div>
+                <div><span>Student reported</span><strong>${reportText}</strong>${reportedStatus}${report?.note ? `<span class="score-note">${escapeHtml(report.note)}</span>` : ""}</div>
                 <div><span>Official score</span><strong>${officialText}</strong>${officialStatus}</div>
             </div>
             ${review?.status === "pending" ? `<div class="review-request"><strong>Review requested</strong><span>${escapeHtml(review.message)}</span></div>` : ""}
@@ -1190,7 +1387,7 @@ function renderOfficialScoreForm(work, student, official) {
         <form class="inline-form score-entry-form" data-form="official-score" data-work-id="${escapeHtml(work.id)}" data-student-id="${escapeHtml(student.studentId)}" data-max-score="${escapeHtml(work.maxScore)}" novalidate>
             <div class="form-heading"><strong>Official score for ${escapeHtml(student.name)}</strong><span>Authorized teacher entry. This value is separate from the student's report.</span></div>
             <label>Score (0–${escapeHtml(work.maxScore)})
-                <input name="score" type="number" inputmode="decimal" step="any" value="${official ? escapeHtml(official.score) : ""}">
+                <input name="score" type="number" inputmode="decimal" min="0" max="${escapeHtml(work.maxScore)}" step="0.01" value="${official ? escapeHtml(official.score) : ""}">
             </label>
             <p class="form-error" aria-live="polite"></p>
             <div class="form-actions"><button class="small-button" type="submit">Save official score</button><button class="quiet-button" type="button" data-action="close-official-score">Cancel</button></div>
@@ -1227,7 +1424,7 @@ async function handleReportSubmit(form) {
     const formData = new FormData(form);
     const scoreText = String(formData.get("score") || "").trim();
     const score = Number(scoreText);
-    if (!scoreText || !Number.isFinite(score) || score < 0 || score > item.maxScore) {
+    if (!hasAtMostTwoDecimals(scoreText) || !Number.isFinite(score) || score < 0 || score > item.maxScore) {
         showFormError(form, `Enter a number from 0 to ${item.maxScore}.`);
         form.querySelector('[name="score"]').focus();
         return;
@@ -1271,7 +1468,7 @@ async function handleReportSubmit(form) {
 
 async function handleJoinClass(form) {
     const code = String(new FormData(form).get("code") || "").trim();
-    if (code.length < 8) {
+    if (code.length < 8 || code.length > 64) {
         showFormError(form, "Enter the class code from your adviser.");
         return;
     }
@@ -1287,7 +1484,7 @@ async function handleJoinClass(form) {
 
 async function handleTeacherInviteAccept(form) {
     const code = String(new FormData(form).get("code") || "").trim();
-    if (code.length < 8) {
+    if (code.length < 8 || code.length > 64) {
         showFormError(form, "Enter the invitation code from your adviser.");
         return;
     }
@@ -1327,6 +1524,42 @@ async function handleTeacherInviteCreate(form) {
     state.teacher.inviteClassId = "";
     state.view = "classes";
     renderApp();
+}
+
+async function handleTeacherAccessReview(button) {
+    const decision = button.dataset.decision;
+    const role = decision === "approved" ? button.dataset.role : null;
+    const { error } = await supabase.rpc("review_teacher_access_request", {
+        p_user_id: button.dataset.userId,
+        p_decision: decision,
+        p_role: role
+    });
+    if (error) {
+        showToast(`Could not review teacher access: ${error.message}`);
+        return;
+    }
+
+    await loadLiveWorkspace(state.session);
+    showToast(decision === "approved"
+        ? `Teacher approved as ${role === "adviser" ? "Adviser" : "Head Teacher"}.`
+        : "Teacher access request rejected.");
+}
+
+async function handleTeacherAccessRequest(form) {
+    const role = String(new FormData(form).get("role") || "");
+    if (!["adviser", "head_teacher"].includes(role)) {
+        showFormError(form, "Choose Adviser or Head Teacher.");
+        return;
+    }
+
+    const { error } = await supabase.rpc("request_teacher_access", { p_role: role });
+    if (error) {
+        showFormError(form, error.message);
+        return;
+    }
+
+    await loadLiveWorkspace(state.session);
+    showToast("Your school role request was sent for administrator review.");
 }
 
 async function handleRotateStudentCode(classId) {
@@ -1395,36 +1628,62 @@ async function handleClassworkSubmit(form) {
     const passingText = String(formData.get("passingScore") || "").trim();
     const maxScore = Number(maxText);
     const passingScore = Number(passingText);
+    const description = String(formData.get("description") || "").trim();
+    const work = state.teacher.classworks.find((item) => item.id === form.dataset.workId);
+    const due = String(formData.get("due") || "");
+    const isRequired = formData.has("isRequired");
 
-    if (!title || !classroom || !subjectValue || !maxText || !passingText) {
+    if (!title || title.length > 160 || !classroom || !subjectValue || !maxText || !passingText) {
         showFormError(form, "Complete the title, class, subject, maximum score, and passing score.");
         return;
     }
-    if (!Number.isFinite(maxScore) || maxScore <= 0 || !Number.isFinite(passingScore) || passingScore < 0 || passingScore > maxScore) {
+    if (description.length > 2000) {
+        showFormError(form, "Instructions must be 2,000 characters or fewer.");
+        return;
+    }
+    if (!hasAtMostTwoDecimals(maxText) || !hasAtMostTwoDecimals(passingText)
+        || !Number.isFinite(maxScore) || maxScore <= 0 || maxScore > 999999.99
+        || !Number.isFinite(passingScore) || passingScore < 0 || passingScore > maxScore) {
         showFormError(form, "Use a maximum greater than 0 and a passing score from 0 through the maximum.");
+        return;
+    }
+    if (form.dataset.workId && !work) {
+        showFormError(form, "This classwork item could not be found. Refresh and try again.");
         return;
     }
 
     if (state.demoMode) {
-        state.teacher.classworks.unshift({
-            id: `work-${Date.now()}`,
+        const values = {
             title,
             classId: classroom.id,
             className: `${classroom.grade} ${classroom.name}`,
             subject: subjectValue,
+            description,
             maxScore,
             passingScore,
-            due: String(formData.get("due") || "")
-        });
+            due,
+            isRequired
+        };
+        if (work) {
+            Object.assign(work, values);
+        } else {
+            state.teacher.classworks.unshift({ id: `work-${Date.now()}`, ...values });
+        }
     } else {
-        const { error } = await supabase.from("classwork").insert({
+        const values = {
             class_id: classroom.id,
             subject_id: subjectValue,
             title,
+            description: description || null,
             max_score: maxScore,
             passing_score: passingScore,
-            due_at: String(formData.get("due") || "") || null
-        });
+            due_at: due || null,
+            is_required: isRequired,
+            grading_period_id: work && work.classId === classroom.id ? work.gradingPeriodId : null
+        };
+        const { error } = work
+            ? await supabase.from("classwork").update(values).eq("id", work.id)
+            : await supabase.from("classwork").insert(values);
         if (error) {
             showFormError(form, error.message);
             return;
@@ -1433,9 +1692,12 @@ async function handleClassworkSubmit(form) {
     }
 
     state.teacherWorkFormOpen = false;
+    state.teacher.workFormId = "";
     state.view = "classwork";
     renderApp();
-    showToast(state.demoMode ? "Classwork added to this preview." : "Classwork saved.");
+    showToast(state.demoMode
+        ? work ? "Classwork updated in this preview." : "Classwork added to this preview."
+        : work ? "Classwork changes saved." : "Classwork saved.");
 }
 
 async function handleOfficialScoreSubmit(form) {
@@ -1445,7 +1707,7 @@ async function handleOfficialScoreSubmit(form) {
     const maxScore = Number(form.dataset.maxScore);
     const scoreText = String(formData.get("score") || "").trim();
     const score = Number(scoreText);
-    if (!scoreText || !Number.isFinite(score) || score < 0 || score > maxScore) {
+    if (!hasAtMostTwoDecimals(scoreText) || !Number.isFinite(score) || score < 0 || score > maxScore) {
         showFormError(form, `Enter a number from 0 to ${maxScore}.`);
         form.querySelector('[name="score"]').focus();
         return;
@@ -1485,6 +1747,19 @@ async function handleReviewRequestSubmit(form) {
     state.openReviewRequest = "";
     await loadLiveWorkspace(state.session);
     showToast("Review request sent to the student.");
+}
+
+async function handleNotificationRead(button) {
+    const { error } = await supabase.from("notifications")
+        .update({ read_at: new Date().toISOString() })
+        .eq("id", button.dataset.id);
+    if (error) {
+        showToast(`Could not mark notification as read: ${error.message}`);
+        return;
+    }
+
+    await loadLiveWorkspace(state.session);
+    showToast("Notification marked as read.");
 }
 
 roleCards.forEach((card) => {
@@ -1534,6 +1809,7 @@ appNav.addEventListener("click", (event) => {
     state.openReportId = "";
     state.teacherClassFormOpen = false;
     state.teacherWorkFormOpen = false;
+    state.teacher.workFormId = "";
     renderApp();
     appContent.focus();
 });
@@ -1573,13 +1849,21 @@ appContent.addEventListener("click", (event) => {
             showToast("Create a class before adding classwork.");
             return;
         }
+        state.teacher.workFormId = "";
         state.teacherWorkFormOpen = true;
         renderApp();
         const form = appContent.querySelector('[data-form="create-work"]');
         updateWorkSubjectOptions(form, form.querySelector('[name="classId"]').value);
         form.querySelector('[name="title"]').focus();
+    } else if (action === "edit-classwork") {
+        state.teacher.workFormId = actionButton.dataset.id;
+        state.teacherWorkFormOpen = true;
+        state.view = "classwork";
+        renderApp();
+        appContent.querySelector('[data-form="create-work"] [name="title"]')?.focus();
     } else if (action === "close-work-form") {
         state.teacherWorkFormOpen = false;
+        state.teacher.workFormId = "";
         renderApp();
     } else if (action === "open-teacher-invite") {
         state.teacher.inviteClassId = actionButton.dataset.classId;
@@ -1590,6 +1874,14 @@ appContent.addEventListener("click", (event) => {
     } else if (action === "rotate-student-code") {
         void handleRotateStudentCode(actionButton.dataset.classId).catch((error) => {
             showToast(`Could not rotate class code: ${error.message}`);
+        });
+    } else if (action === "review-teacher-access") {
+        void handleTeacherAccessReview(actionButton).catch((error) => {
+            showToast(`Could not review teacher access: ${error.message}`);
+        });
+    } else if (action === "mark-notification-read") {
+        void handleNotificationRead(actionButton).catch((error) => {
+            showToast(`Could not mark notification as read: ${error.message}`);
         });
     } else if (action === "close-teacher-invite") {
         state.teacher.inviteClassId = "";
@@ -1637,6 +1929,7 @@ appContent.addEventListener("submit", (event) => {
         "join-class": handleJoinClass,
         "accept-teacher-invite": handleTeacherInviteAccept,
         "create-teacher-invite": handleTeacherInviteCreate,
+        "request-teacher-access": handleTeacherAccessRequest,
         "create-class": handleClassSubmit,
         "create-work": handleClassworkSubmit,
         "official-score": handleOfficialScoreSubmit,

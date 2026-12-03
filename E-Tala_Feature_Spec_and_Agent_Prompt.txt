@@ -57,6 +57,7 @@ ROLE SAFETY
 - Enforce access rules in the data/API layer, not only by hiding interface controls.
 - A role selection during teacher joining must not grant access beyond the teacher code's scope.
 - Proposed safe default: adviser invites/approves subject teachers and assigns subjects; head-teacher access is granted by an authorized school administrator. If the current product design requires open teacher self-selection, flag that as a decision before implementing permissions.
+- School administrator is a trusted setup/approval role, not a class or score viewer. The first administrator is provisioned by a trusted operator; later teacher role requests are reviewed by that administrator.
 - Do not expose student scores in class rosters, public links, or client-side data available to other students.
 
 3. CLASSES AND MEMBERSHIP
@@ -69,6 +70,7 @@ ROLE SAFETY
 - Adviser controls class membership and teacher/subject assignment.
 - Prevent duplicate memberships and provide clear messages for invalid, expired, or already-used codes.
 - Class membership changes must not expose records from other classes.
+- Current behavior allows one class per student account; do not remove this limit until the multiple-class decision and transfer flow are confirmed.
 
 4. CLASSWORK AND SCORES
 Each classwork item should support, at minimum:
@@ -91,6 +93,7 @@ Score handling:
 - Keep a visible distinction between missing, student-reported, teacher-recorded, and corrected scores.
 - Validate scores as numeric and within the allowed range (normally 0 through maximum score); show an understandable error for invalid entries.
 - Record who changed an official score and when, where audit history is supported.
+- Classwork currently supports activity records and text instructions only; file attachments are not enabled.
 
 PASSING INDICATOR
 - If a score is below the classwork's passing threshold, show the score/status in red.
@@ -160,19 +163,21 @@ Teacher:
 - File types and limits for classwork uploads are not specified.
 - Notification delivery method (in-app, email, etc.) is not specified.
 - Account verification, password recovery, data retention, and school administrator workflow are not specified.
+- Teachers explicitly request Adviser or Head Teacher access; requests are not created just by signing up as a teacher. The current administrator bootstrap is a trusted SQL Editor operation. Subsequent role decisions are made in the signed-in school-admin dashboard; subject teachers receive class- and subject-scoped adviser invitations.
+- Current school administrators can review teacher access requests but cannot view class rosters or scores.
 
 10. OPEN DECISIONS TO RESOLVE
 Keep these items visible and update them when the user decides:
-1. What does "upload a classwork" mean: attach instructions/files, create an activity record, or both?
-2. Who may create subjects and assign a subject teacher: adviser only, or another authorized role?
-3. How is a teacher verified as an adviser, subject teacher, or head teacher?
-4. Should subject teachers be able to edit official scores or only enter them?
-5. How should the app treat a student-entered score that has not yet been verified?
-6. What exact DepEd grading method and grading period should be selectable?
-7. Is final grade computed per subject and period, or as an overall class/year result?
-8. Which classwork items are required for computation, and who marks an item optional/excused?
-9. Can students belong to multiple classes or sections?
-10. Which notifications are needed and how should they be delivered?
+1. What does "upload a classwork" mean: attach instructions/files, create an activity record, or both? Current implementation creates an activity record with optional text instructions; attachments need file types, size limits, storage policy, and access rules.
+2. Who may create subjects and assign a subject teacher: adviser only, or another authorized role? Current implementation makes the adviser the class manager and subject creator.
+3. How is a teacher verified as an adviser, subject teacher, or head teacher? Current implementation requires a school administrator to approve Adviser or Head Teacher; an adviser grants Subject Teacher access through a class- and subject-scoped invitation. The first school administrator still requires trusted operator setup.
+4. Should subject teachers be able to edit official scores or only enter them? Current implementation permits assigned subject teachers to record and correct official scores; confirm whether this should remain.
+5. How should the app treat a student-entered score that has not yet been verified? Current implementation stores it separately as a student report; only an official teacher score is authoritative.
+6. What exact DepEd grading method and grading period should be selectable? Not implemented; confirm school rules before enabling computation.
+7. Is final grade computed per subject and period, or as an overall class/year result? Not implemented; confirm scope before enabling computation.
+8. Which classwork items are required for computation, and who marks an item optional/excused? Classwork has a required/optional flag, but exemption and grading rules remain unresolved.
+9. Can students belong to multiple classes or sections? Current database has a unique constraint on student membership, and the UI tells students they may join one class. Recommendation: retain one active class for the initial release, but define a secure adviser/admin transfer process before launch; confirm before changing the constraint.
+10. Which notifications are needed and how should they be delivered? Score review requests currently create in-app notifications only; confirm any additional events or email delivery.
 11. Are parent/guardian accounts in scope?
 12. What data fields about students and teachers are necessary? Collect only what the app needs.
 
@@ -221,6 +226,19 @@ Important product rules:
 - Resolve permissions and calculations on the trusted server/data layer, not only in the interface.
 
 Before changing files, identify likely affected files and explain the change briefly. Keep changes focused and match existing style. Do not claim a feature is complete unless the relevant behavior exists and can be shown in the code. Report assumptions, unresolved questions, and implementation status clearly. Do not run tests unless explicitly asked by the user.
+
+13. IMPLEMENTATION STATUS AND SETUP NOTES (2026-12-03)
+- The app uses Vite, vanilla JavaScript/CSS, and Supabase Auth/Postgres. The fictional demo remains separate from live data and explicitly warns that its permissions are not enforced.
+- Sign-up creates a profile from account-type metadata. Choosing Teacher does not grant a school role or class access. Teachers explicitly request Adviser or Head Teacher access, and a school administrator reviews the request; subject access is granted only by an adviser invitation. The first administrator is deliberately not self-provisionable and must be assigned by a trusted operator in the Supabase SQL Editor.
+- Teacher sign-in and account creation now explain the account-versus-access distinction, role choices, approval step, subject-teacher invitation path, and who to contact if the school has not provisioned its first administrator. This improves guidance only; it does not bypass administrator approval.
+- School administrators who do not already have Adviser or Head Teacher access can also request one of those roles. Their own request is shown separately from the review queue and must be approved by a different administrator; a sole administrator needs a trusted operator to provision another approver first.
+- `supabase-schema.sql` enables RLS, keeps school-admin approval access separate from class/score access, and scopes classwork and score reads/writes by membership, adviser status, subject assignment, and head-teacher read-only access. Re-run the updated schema in the Supabase SQL Editor before using the new request workflow.
+- Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` plus `VITE_SUPABASE_PUBLISHABLE_KEY`. Never use a service-role key in the browser. Keep `.env.local` private and out of version control.
+- Student and teacher invitation codes are distinct. Student membership is currently one class per student; the database unique constraint blocks additional memberships. Student codes can be rotated by the adviser. Teacher invitations are subject-scoped, expire after seven days, are single-use, and can be email-restricted.
+- Classwork can be created and edited for authorized classes/subjects, including text instructions, due date, maximum/passing score, and required/optional flag. File uploads and grading-period configuration are not available in the interface.
+- Student-reported scores remain separate from official scores. Score range checks exist in browser and database; official updates are audited. Review requests create in-app notifications. Missing, reported-awaiting-official, recorded, corrected, passing, below-passing, and review-request states are labeled in the interface.
+- Final-grade computation remains disabled. The database has grading-period references and a required/optional activity flag, but the applicable DepEd formula, period rules, weights/categories, exceptions, and computation scope must be decided first. No score computation should be inferred from these fields.
+- Not yet verified against a live Supabase project: SQL application/re-run behavior, RLS/function behavior under real user JWTs for each role, email confirmation settings, and end-to-end account/code flows. No automated tests were run for this implementation.
 
 END OF WORKING SPECIFICATION
 

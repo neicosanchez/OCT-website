@@ -315,6 +315,11 @@ a {
     line-height: 1.5;
 }
 
+.notification-list p .quiet-button {
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+
 .role-check {
     display: grid;
     width: 21px;
@@ -979,6 +984,19 @@ body.showing-demo {
     color: #68746d;
 }
 
+.status-reported {
+    background: #edf2f8;
+    color: #536d8c;
+}
+
+.work-description {
+    margin: 0 0 10px;
+    color: #64736a;
+    font-size: 11px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+}
+
 .review-request {
     display: grid;
     gap: 3px;
@@ -1238,7 +1256,8 @@ body.showing-demo {
 }
 
 .inline-form input,
-.inline-form select {
+.inline-form select,
+.inline-form textarea {
     width: 100%;
     min-width: 0;
     min-height: 38px;
@@ -1253,9 +1272,30 @@ body.showing-demo {
 }
 
 .inline-form input:focus,
-.inline-form select:focus {
+.inline-form select:focus,
+.inline-form textarea:focus {
     border-color: #80a58a;
     outline: 3px solid rgb(128 165 138 / 18%);
+}
+
+.inline-form textarea {
+    min-height: 78px;
+    resize: vertical;
+}
+
+.inline-form .inline-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+}
+
+.inline-form .inline-checkbox input {
+    width: 16px;
+    min-height: 16px;
+    margin: 0;
+    padding: 0;
+    accent-color: var(--green);
 }
 
 .form-row {
@@ -1367,6 +1407,17 @@ body.showing-demo {
     gap: 16px;
 }
 
+.teacher-work-copy {
+    min-width: 0;
+    flex: 1;
+}
+
+.teacher-work-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
 .teacher-work-scores {
     display: grid;
     flex: 0 0 auto;
@@ -1384,6 +1435,47 @@ body.showing-demo {
 
 .decision-note {
     margin-top: 14px;
+}
+
+.access-request-panel {
+    margin-bottom: 18px;
+}
+
+.access-request-panel > .helper-text {
+    margin: 0 0 12px;
+}
+
+.access-request-list {
+    display: grid;
+    gap: 9px;
+}
+
+.access-request-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px;
+    border: 1px solid #edf0ea;
+    border-radius: 9px;
+}
+
+.access-request-row > div:first-child {
+    display: grid;
+    gap: 4px;
+}
+
+.access-request-row .work-card-actions {
+    margin-top: 0;
+}
+
+.access-request-row strong {
+    font-size: 12px;
+}
+
+.access-request-row span {
+    color: #89948d;
+    font-size: 10px;
 }
 
 .secure-placeholder {
@@ -1594,9 +1686,23 @@ body.showing-demo {
         flex-direction: column;
     }
 
+    .teacher-work-actions {
+        width: 100%;
+        justify-content: space-between;
+    }
+
     .teacher-work-scores {
         grid-template-columns: auto auto;
         text-align: left;
+    }
+
+    .access-request-row {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .access-request-row .work-card-actions {
+        flex-wrap: wrap;
     }
 
     .classmate-list {
@@ -1616,6 +1722,37 @@ body.showing-demo {
 .auth-form {
     margin: 0;
     background: #fbfcfa;
+}
+
+.teacher-access-guide {
+    margin: 0 0 14px;
+    padding: 14px 16px;
+    border: 1px solid #dfe8df;
+    border-radius: 10px;
+    background: #f3f7f1;
+    color: #536158;
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.teacher-access-guide > strong {
+    color: #284736;
+    font-size: 13px;
+}
+
+.teacher-access-guide ol {
+    display: grid;
+    gap: 7px;
+    margin: 10px 0;
+    padding-left: 20px;
+}
+
+.teacher-access-guide p {
+    margin: 0;
+}
+
+.teacher-access-guide b {
+    color: #344c3b;
 }
 
 .auth-actions {
@@ -1742,6 +1879,14 @@ body.showing-demo {
     font-size: 12px;
 }
 
+.score-note {
+    max-width: 320px;
+    color: #78847c;
+    font-size: 10px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
 .scorebook-row .work-card-actions {
     flex-wrap: wrap;
 }
@@ -1773,6 +1918,10 @@ body.showing-demo {
 
 .notification-list p span {
     color: #a97936;
+}
+
+.notification-list p > span:nth-child(2) {
+    flex: 1;
 }
 
 @media (max-width: 680px) {
